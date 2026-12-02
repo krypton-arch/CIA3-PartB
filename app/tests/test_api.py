@@ -156,6 +156,10 @@ def test_request_id_propagation_and_structured_json_logging() -> None:
         propagated = client.get("/healthz", headers={"X-Request-ID": "trace-req-42"})
         assert propagated.headers.get("X-Request-ID") == "trace-req-42"
 
+        scrape = client.get("/metrics")
+        assert scrape.status_code == 200
+        assert scrape.headers.get("X-Request-ID")
+
         _log_json(logger, "WARNING", {"event": "manual-check"})
     finally:
         logger.removeHandler(capture_handler)
@@ -163,6 +167,7 @@ def test_request_id_propagation_and_structured_json_logging() -> None:
 
     records = [json.loads(line) for line in buffer.getvalue().strip().splitlines()]
     assert len(records) >= 3
+    assert all(record.get("path") != "/metrics" for record in records)
     first_req, second_req, manual = records[0], records[1], records[-1]
     assert first_req["request_id"] == gen_id
     assert first_req["path"] == "/healthz"

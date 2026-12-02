@@ -131,16 +131,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if route_path != "/metrics":
             metrics.record_request(request.method, route_path, response.status_code, duration_s)
 
-        _emit_request_log(
-            logger=logger,
-            cfg=cfg,
-            request=request,
-            request_id=request_id,
-            path=route_path,
-            status_code=response.status_code,
-            duration_s=duration_s,
-            error=error_detail,
-        )
+        if route_path != "/metrics" or error_detail is not None:
+            _emit_request_log(
+                logger=logger,
+                cfg=cfg,
+                request=request,
+                request_id=request_id,
+                path=route_path,
+                status_code=response.status_code,
+                duration_s=duration_s,
+                error=error_detail,
+            )
         return response
 
     @app.exception_handler(Exception)

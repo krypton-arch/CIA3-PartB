@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from threading import Lock
+
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
 LATENCY_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0)
@@ -10,6 +12,7 @@ class MetricsStore:
 
     def __init__(self, version: str, environment: str) -> None:
         self.registry = CollectorRegistry()
+        self._sync_lock = Lock()
         self.http_requests_total = Counter(
             "http_requests",
             "Total HTTP requests handled by PulseTask",
@@ -55,11 +58,14 @@ class MetricsStore:
             path=path,
             status_code=str(status_code),
         ).inc()
-        self.http_request_duration_seconds.labels(method=method, path=path).observe(duration_s)
+        self.http_request_duration_seconds.labels(method=method, path=path).observe(
+            max(duration_s, 0.0)
+        )
 
     def sync_task_counts(self, open_count: int, completed_count: int) -> None:
-        self.tasks_total.labels(status="open").set(open_count)
-        self.tasks_total.labels(status="completed").set(completed_count)
+        with self._sync_lock:
+            self.tasks_total.labels(status="open").set(open_count)
+            self.tasks_total.labels(status="completed").set(completed_count)
 
     def record_task_created(self) -> None:
         self.tasks_created_total.inc()

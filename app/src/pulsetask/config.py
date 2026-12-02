@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 
 def _parse_bool(raw: str | None, default: bool = False) -> bool:
-    if raw is None:
+    if raw is None or not raw.strip():
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
@@ -21,9 +21,13 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
+        defaults = cls()
         return cls(
-            app_env=os.getenv("APP_ENV", "development"),
-            app_version=os.getenv("APP_VERSION", "1.0.0"),
-            log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
-            readiness_fail=_parse_bool(os.getenv("READINESS_FAIL"), default=False),
+            app_env=(os.getenv("APP_ENV") or "").strip() or defaults.app_env,
+            app_version=(os.getenv("APP_VERSION") or "").strip() or defaults.app_version,
+            log_level=((os.getenv("LOG_LEVEL") or "").strip() or defaults.log_level).upper(),
+            readiness_fail=_parse_bool(
+                os.getenv("READINESS_FAIL"),
+                default=defaults.readiness_fail,
+            ),
         )

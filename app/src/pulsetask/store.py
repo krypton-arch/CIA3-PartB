@@ -4,7 +4,14 @@ from datetime import UTC, datetime
 from threading import Lock
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+def _clean_non_blank_title(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("title must not be blank")
+    return cleaned
 
 
 class TaskCreate(BaseModel):
@@ -15,10 +22,7 @@ class TaskCreate(BaseModel):
     @field_validator("title")
     @classmethod
     def title_must_not_be_blank(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("title must not be blank")
-        return cleaned
+        return _clean_non_blank_title(value)
 
 
 class TaskUpdate(BaseModel):
@@ -40,13 +44,12 @@ class TaskUpdate(BaseModel):
     def title_must_not_be_blank(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("title must not be blank")
-        return cleaned
+        return _clean_non_blank_title(value)
 
 
 class Task(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     id: str
     title: str
     description: str | None = None

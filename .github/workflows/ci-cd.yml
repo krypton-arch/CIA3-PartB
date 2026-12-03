@@ -1,0 +1,289 @@
+name: PulseTask CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    name: Lint & Pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: app/requirements*.txt
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install -r app/requirements.txt -r app/requirements-dev.txt
+
+      - name: Ruff lint and format check
+        working-directory: app
+        run: |
+          set -euo pipefail
+          ruff check .
+          ruff format --check .
+
+      - name: Run pytest with coverage
+        working-directory: app
+        run: pytest -v --cov=pulsetask --cov-report=term-missing
+
+  security-and-helm-validate:
+    name: Trivy & Helm/YAML Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Trivy config and filesystem scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.17.0
+
+      - name: Install kubeconform
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/kubeconform.tar.gz https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
+          echo "95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73  /tmp/kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/kubeconform.tar.gz -C /tmp kubeconform
+          sudo mv /tmp/kubeconform /usr/local/bin/kubeconform
+          rm -f /tmp/kubeconform.tar.gz
+          kubeconform -v
+
+      - name: Helm lint and kubeconform schema validation
+        run: |
+          set -euo pipefail
+          helm lint helm/pulsetask
+          helm lint helm/pulsetask -f helm/pulsetask/values-local.yaml
+          helm lint helm/pulsetask -f helm/pulsetask/values-ci.yaml
+          helm template pulsetask helm/pulsetask -n pulsetask -f helm/pulsetask/values.yaml | kubeconform -strict -summary
+          helm template pulsetask helm/pulsetask -n pulsetask -f helm/pulsetask/values-local.yaml | kubeconform -strict -summary
+          helm template pulsetask helm/pulsetask -n pulsetask -f helm/pulsetask/values-ci.yaml | kubeconform -strict -summary
+          kubeconform -strict -summary monitoring/namespace.yaml monitoring/prometheus/ monitoring/grafana/
+
+  build-and-e2e-k8s:
+    name: Docker Build, Trivy Image Scan & kind E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [lint-and-test, security-and-helm-validate]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./app
+          load: true
+          provenance: false
+          tags: pulsetask:${{ github.sha }}
+
+      - name: Scan Docker image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: pulsetask:${{ github.sha }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Create ephemeral kind cluster
+        uses: helm/kind-action@v1.10.0
+        with:
+          cluster_name: kind
+
+      - name: Load image into kind
+        run: kind load docker-image pulsetask:${{ github.sha }} --name kind
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.17.0
+
+      - name: Deploy PulseTask Helm chart & run helm test
+        run: |
+          set -euo pipefail
+          helm upgrade --install pulsetask ./helm/pulsetask \
+            --namespace pulsetask \
+            --create-namespace \
+            --values ./helm/pulsetask/values-ci.yaml \
+            --set-string image.tag=${{ github.sha }} \
+            --wait \
+            --timeout 120s
+          helm test pulsetask -n pulsetask
+
+      - name: Deploy Prometheus and Grafana monitoring stack
+        run: |
+          set -euo pipefail
+          kubectl apply -f monitoring/namespace.yaml
+          kubectl apply -f monitoring/prometheus/
+          kubectl apply -f monitoring/grafana/
+          kubectl rollout status deployment/prometheus -n monitoring --timeout=120s
+          kubectl rollout status deployment/grafana -n monitoring --timeout=120s
+
+      - name: Run E2E smoke test suite
+        run: |
+          set -euo pipefail
+          PF_APP=""
+          PF_PROM=""
+          PF_GRAF=""
+          trap 'kill ${PF_APP:-} ${PF_PROM:-} ${PF_GRAF:-} 2>/dev/null || true' EXIT
+
+          kubectl port-forward -n pulsetask svc/pulsetask 18000:8000 >/tmp/pf-app.log 2>&1 &
+          PF_APP=$!
+          kubectl port-forward -n monitoring svc/prometheus 19090:9090 >/tmp/pf-prom.log 2>&1 &
+          PF_PROM=$!
+          kubectl port-forward -n monitoring svc/grafana 13000:3000 >/tmp/pf-graf.log 2>&1 &
+          PF_GRAF=$!
+
+          for entry in "18000:${PF_APP}" "19090:${PF_PROM}" "13000:${PF_GRAF}"; do
+            port="${entry%%:*}"
+            pid="${entry##*:}"
+            ready=false
+            for _ in $(seq 1 40); do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                echo "Port-forward process $pid for port $port exited prematurely" >&2
+                cat /tmp/pf-app.log /tmp/pf-prom.log /tmp/pf-graf.log 2>/dev/null || true
+                exit 1
+              fi
+              if python3 -c "import socket; s = socket.create_connection(('127.0.0.1', ${port}), timeout=1); s.close()" 2>/dev/null; then
+                ready=true
+                break
+              fi
+              sleep 0.5
+            done
+            if [ "$ready" != "true" ]; then
+              echo "Timed out waiting for port-forward on port $port" >&2
+              cat /tmp/pf-app.log /tmp/pf-prom.log /tmp/pf-graf.log 2>/dev/null || true
+              exit 1
+            fi
+          done
+
+          if ! python3 scripts/smoke_test.py --timeout 90; then
+            echo "Smoke test failed; dumping port-forward logs:" >&2
+            cat /tmp/pf-app.log /tmp/pf-prom.log /tmp/pf-graf.log 2>/dev/null || true
+            exit 1
+          fi
+
+      - name: Save tested Docker image for CD promotion
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          docker save -o /tmp/pulsetask-image.tar "pulsetask:${{ github.sha }}"
+
+      - name: Upload tested Docker image artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulsetask-image
+          path: /tmp/pulsetask-image.tar
+          retention-days: 1
+
+  publish-and-deploy:
+    name: Publish to GHCR & Conditional CD
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [build-and-e2e-k8s]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: deploy-main
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Compute lowercase GHCR image name
+        id: meta
+        run: |
+          set -euo pipefail
+          OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${OWNER_LOWER}/pulsetask" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download tested Docker image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pulsetask-image
+          path: /tmp
+
+      - name: Load, tag, and push tested image to GHCR
+        run: |
+          set -euo pipefail
+          docker load -i /tmp/pulsetask-image.tar
+          rm -f /tmp/pulsetask-image.tar
+          docker tag "pulsetask:${{ github.sha }}" "${{ steps.meta.outputs.image }}:${{ github.sha }}"
+          docker tag "pulsetask:${{ github.sha }}" "${{ steps.meta.outputs.image }}:latest"
+          docker push "${{ steps.meta.outputs.image }}:${{ github.sha }}"
+          docker push "${{ steps.meta.outputs.image }}:latest"
+
+      - name: Set up Helm
+        if: vars.DEPLOY_ENABLED == 'true'
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.17.0
+
+      - name: Deploy to target Kubernetes cluster (optional CD)
+        if: vars.DEPLOY_ENABLED == 'true'
+        env:
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KUBECONFIG_B64" ]; then
+            echo "DEPLOY_ENABLED is 'true' but secrets.KUBECONFIG_B64 is empty" >&2
+            exit 1
+          fi
+          KUBECONFIG_TMP="$(mktemp)"
+          trap 'rm -f "$KUBECONFIG_TMP"' EXIT
+          echo "$KUBECONFIG_B64" | base64 -d > "$KUBECONFIG_TMP"
+          export KUBECONFIG="$KUBECONFIG_TMP"
+          helm upgrade --install pulsetask ./helm/pulsetask \
+            --namespace pulsetask \
+            --create-namespace \
+            --set "image.repository=${{ steps.meta.outputs.image }}" \
+            --set-string "image.tag=${{ github.sha }}" \
+            --atomic \
+            --wait \
+            --timeout 180s
+          kubectl apply -f monitoring/namespace.yaml
+          kubectl apply -f monitoring/prometheus/
+          kubectl apply -f monitoring/grafana/
+          kubectl rollout status deployment/prometheus -n monitoring --timeout=120s
+          kubectl rollout status deployment/grafana -n monitoring --timeout=120s
+          helm test pulsetask -n pulsetask

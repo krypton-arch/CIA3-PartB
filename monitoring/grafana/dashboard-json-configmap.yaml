@@ -1,0 +1,117 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-pulsetask
+  namespace: monitoring
+data:
+  pulsetask-observability.json: |
+    {
+      "id": null,
+      "uid": "pulsetask-observability",
+      "title": "PulseTask Observability",
+      "tags": ["pulsetask", "devops", "kubernetes"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "10s",
+      "time": { "from": "now-15m", "to": "now" },
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Active App Pods",
+          "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "expr": "count(up{job=\"pulsetask-pods\"} == 1) or vector(0)",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Simulated Errors Total",
+          "gridPos": { "h": 6, "w": 6, "x": 6, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "expr": "sum(pulsetask_simulated_errors_total) or vector(0)",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "Request Rate (RPS by Status)",
+          "gridPos": { "h": 6, "w": 12, "x": 12, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "expr": "sum by (status_code) (rate(http_requests_total{job=\"pulsetask-pods\"}[2m]))",
+              "legendFormat": "HTTP {{status_code}}",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "type": "timeseries",
+          "title": "5xx Error Ratio (%)",
+          "gridPos": { "h": 8, "w": 8, "x": 0, "y": 6 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "expr": "100 * (sum(rate(http_requests_total{job=\"pulsetask-pods\",status_code=~\"5..\"}[2m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{job=\"pulsetask-pods\"}[2m])) or vector(0), 1e-6)",
+              "legendFormat": "5xx %",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Request Latency p50 / p95 / p99 (s)",
+          "gridPos": { "h": 8, "w": 8, "x": 8, "y": 6 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "expr": "histogram_quantile(0.50, sum(rate(http_request_duration_seconds_bucket{job=\"pulsetask-pods\"}[2m])) by (le))",
+              "legendFormat": "p50",
+              "refId": "A"
+            },
+            {
+              "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{job=\"pulsetask-pods\"}[2m])) by (le))",
+              "legendFormat": "p95",
+              "refId": "B"
+            },
+            {
+              "expr": "histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{job=\"pulsetask-pods\"}[2m])) by (le))",
+              "legendFormat": "p99",
+              "refId": "C"
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "type": "timeseries",
+          "title": "Tasks State & Creation Rate",
+          "gridPos": { "h": 8, "w": 8, "x": 16, "y": 6 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "expr": "sum by (status) (pulsetask_tasks_total{job=\"pulsetask-pods\"})",
+              "legendFormat": "tasks ({{status}})",
+              "refId": "A"
+            },
+            {
+              "expr": "sum(rate(pulsetask_tasks_created_total{job=\"pulsetask-pods\"}[2m])) or vector(0)",
+              "legendFormat": "created/sec",
+              "refId": "B"
+            }
+          ]
+        }
+      ]
+    }

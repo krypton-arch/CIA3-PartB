@@ -1,0 +1,19 @@
+replicaCount: 1
+
+image:
+  repository: pulsetask
+  pullPolicy: Never
+  tag: "ci"
+
+env:
+  APP_ENV: "ci"
+  APP_VERSION: "1.0.0-ci"
+  LOG_LEVEL: "INFO"
+  READINESS_FAIL: "false"
+
+service:
+  type: ClusterIP
+  port: 8000
+
+autoscaling:
+  enabled: false

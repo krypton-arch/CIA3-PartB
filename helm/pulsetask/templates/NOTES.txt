@@ -1,0 +1,7 @@
+PulseTask has been deployed!
+Service: {{ include "pulsetask.fullname" . }} ({{ .Values.service.type }}:{{ .Values.service.port }})
+{{- if and (eq .Values.service.type "NodePort") .Values.service.nodePort }}
+Local URL: http://localhost:{{ .Values.service.nodePort }}
+{{- else }}
+Port-forward: kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "pulsetask.fullname" . }} 8000:{{ .Values.service.port }}
+{{- end }}

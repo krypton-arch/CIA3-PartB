@@ -36,8 +36,8 @@ jobs:
         working-directory: app
         run: |
           set -euo pipefail
-          ruff check .
-          ruff format --check .
+          ruff check . ../scripts/smoke_test.py
+          ruff format --check . ../scripts/smoke_test.py
 
       - name: Run pytest with coverage
         working-directory: app

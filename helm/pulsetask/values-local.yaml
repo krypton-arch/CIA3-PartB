@@ -2,7 +2,7 @@ replicaCount: 2
 
 image:
   repository: pulsetask
-  pullPolicy: Never
+  pullPolicy: IfNotPresent
   tag: "local"
 
 env:
@@ -14,4 +14,4 @@ env:
 service:
   type: NodePort
   port: 8000
-  nodePort: 30080
+  nodePort: 30180

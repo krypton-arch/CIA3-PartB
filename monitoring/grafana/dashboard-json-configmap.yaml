@@ -37,7 +37,7 @@ data:
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "targets": [
             {
-              "expr": "sum(pulsetask_simulated_errors_total) or vector(0)",
+              "expr": "sum(pulsetask_simulated_errors_total{job=\"pulsetask-pods\"}) or vector(0)",
               "refId": "A"
             }
           ]

@@ -34,7 +34,7 @@ Kubernetes Runtime Topology
    - Structured JSON logging with `X-Request-ID` correlation and RED + domain Prometheus metrics (`http_requests_total`, `http_request_duration_seconds`, `pulsetask_tasks_total`, `pulsetask_tasks_created_total`, `pulsetask_simulated_errors_total`, `pulsetask_app_info`).
    - Multi-stage non-root container (`app/Dockerfile`) based on `python:3.12-slim` running as UID/GID `10001`.
 2. **Helm Chart (`helm/pulsetask/`)**:
-   - Supports default (`values.yaml`), local Docker Desktop (`values-local.yaml`, NodePort `30080`, 2 replicas), and CI (`values-ci.yaml`, ClusterIP, 1 replica) profiles.
+   - Supports default (`values.yaml`), local Docker Desktop (`values-local.yaml`, NodePort `30180`, `pullPolicy: IfNotPresent`, 2 replicas), and CI (`values-ci.yaml`, ClusterIP, 1 replica) profiles.
    - Enforces non-root execution, `readOnlyRootFilesystem: true`, dropped Linux capabilities, `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`), liveness/readiness probes, `checksum/config` rollout annotations, optional `HorizontalPodAutoscaler` (`autoscaling/v2`), and a `helm test` connection verification hook.
 3. **Monitoring Stack (`monitoring/`)**:
    - **Prometheus** (`prom/prometheus:v2.54.1`) with read-only Kubernetes RBAC (`ClusterRole` `prometheus-pulsetask-reader`), automatic pod discovery in the `pulsetask` namespace, and 3 alert rules (`PulseTaskDown`, `PulseTaskHighErrorRate`, `PulseTaskHighLatencyP95`).
@@ -137,15 +137,17 @@ Run from the repository root:
 ./scripts/teardown-local.ps1
 ```
 
-> **Note:** `values-local.yaml` runs `replicaCount: 2` with per-pod in-memory task state behind NodePort `30080`. `demo-traffic.ps1` accounts for load-balanced `PATCH` requests across replicas.
+> **Note:** `values-local.yaml` runs `replicaCount: 2` with per-pod in-memory task state behind NodePort `30180`. `demo-traffic.ps1` accounts for load-balanced `PATCH` requests across replicas.
 
 ## Local Endpoints & Credentials
 
 | Service | Local URL | Credentials / Notes |
 |---|---|---|
-| **PulseTask API & Swagger UI** | `http://localhost:30080/docs` | Probes: `/healthz`, `/readyz`; Metrics: `/metrics` |
+| **PulseTask API & Swagger UI** | `http://localhost:30180/docs` | Probes: `/healthz`, `/readyz`; Metrics: `/metrics` |
 | **Prometheus UI & Alerts** | `http://localhost:30090/alerts` | Targets: `http://localhost:30090/targets` (no auth) |
 | **Grafana Dashboard** | `http://localhost:30300` | Username: `admin` / Password: `admin` (defined in `monitoring/grafana/secret.yaml`) |
+
+> **Multi-node Docker Desktop note:** On multi-node (`kind`-backed) Docker Desktop clusters, `NodePort`s are bound to cluster node IPs rather than `localhost`. `verify-local.ps1` and `demo-traffic.ps1` open temporary `kubectl port-forward` tunnels automatically; to browse Prometheus or Grafana manually in that mode, run `kubectl port-forward -n monitoring svc/prometheus 19090:9090` or `kubectl port-forward -n monitoring svc/grafana 13000:3000`.
 
 ## Running Tests & Linting Locally
 
